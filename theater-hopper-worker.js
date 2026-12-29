@@ -48,13 +48,13 @@ export default {
       if (url.pathname === "/theaters") {
         const zip    = url.searchParams.get("zip");
         const date   = url.searchParams.get("date");   // YYYY-MM-DD
-        const radius = url.searchParams.get("radius"); // miles, optional
-        if (!zip || !date) {
-          return respond({ error: "zip and date are required" }, 400, cors);
+        const radius = Math.min(50, Math.max(1, parseInt(url.searchParams.get("radius"), 10) || 10)); // miles
+        if (!/^\d{5}$/.test(zip || "") || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) {
+          return respond({ error: "zip (5 digits) and date (YYYY-MM-DD) are required" }, 400, cors);
         }
 
         // Check edge cache first — same zip+date+radius serves cached data
-        const cacheKey = `https://cache.theater-hopper/theaters/${zip}/${date}/${radius || "10"}`;
+        const cacheKey = `https://cache.theater-hopper/theaters/v2/${zip}/${date}/${radius}`;
         const cached = await caches.default.match(cacheKey);
         if (cached) {
           const body = await cached.text();
@@ -64,7 +64,8 @@ export default {
         const upstream = new URL("https://www.fandango.com/napi/theaterswithshowtimes");
         upstream.searchParams.set("zipCode", zip);
         upstream.searchParams.set("date",    date);
-        if (radius) upstream.searchParams.set("radius", radius);
+        upstream.searchParams.set("radius", radius);
+        upstream.searchParams.set("limit", "100"); // Fandango returns only the nearest 10 by default
 
         const res  = await fetch(upstream.toString(), {
           headers: {
@@ -88,8 +89,8 @@ export default {
           },
         });
 
-        // Store in edge cache only on success
-        if (res.ok) {
+        // Fandango reports failures as 200 {"error":true} — don't keep those for 2 hours
+        if (res.ok && body.includes('"theaters"')) {
           await caches.default.put(cacheKey, response.clone());
         }
         return response;
@@ -104,6 +105,10 @@ export default {
         }
 
         const path   = url.pathname.replace("/tmdb", ""); // strip /tmdb prefix
+        // Only the two endpoints the app uses, so the proxy can't be used as a free TMDB key
+        if (!/^\/(search\/movie|movie\/\d+)$/.test(path)) {
+          return respond({ error: "Not found" }, 404, cors);
+        }
         const params = new URLSearchParams(url.search);
         params.set("api_key", env.TMDB_API_KEY);          // inject key server-side (never exposed to client)
 

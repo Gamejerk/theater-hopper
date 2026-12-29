@@ -178,32 +178,13 @@
       "TV Movie": "📺", "War": "⚔️", "Western": "🤠",
     };
 
-    // TMDB movie IDs known to have post/mid-credits scenes — expand as new films release.
-    // Find TMDB IDs at: https://www.themoviedb.org/search?query=movie+title
-    const POST_CREDITS_IDS = new Set([
-      // MCU / Marvel (chronological)
-      299537, 299536, 299534, 429617, 524434, 497698, 566525, 453395, 616037, 505642,
-      634649, 848326, 640146, 969492, 579974, 533535, 822119, 976573, 986056, 986057,
-      // DC
-      774531, 698507, 245891, 1048499,
-      // Sony Spider-Verse
-      324857, 569094, 1124373,
-      // Sonic franchise
-      454626, 675353,
-      // Transformers / GI Joe
-      667538,
-      // Godzilla/Kong MonsterVerse
-      293167, 399566, 1234260,
-      // Other franchises known for post-credits
-      324786, // Kingsman: The Secret Service
-      // ↑ Add more: grab TMDB ID from the URL on themoviedb.org/movie/<id>
-    ]);
-
     // Showtime format → badge label + accent color
     // Any format not listed here gets a generic grey badge with truncated text.
     const FORMAT_BADGES = {
       "IMAX":                { label: "IMAX",   color: "#3498db" },
       "IMAX 3D":             { label: "IMAX",   color: "#3498db" },
+      "IMAX 70MM":           { label: "IMAX 70MM", color: "#3498db" },
+      "MX4D":                { label: "MX4D",   color: "#e67e22" },
       "Dolby Cinema":        { label: "DOLBY",  color: "#e74c3c" },
       "Dolby Atmos":         { label: "ATMOS",  color: "#e74c3c" },
       "Dolby":               { label: "DOLBY",  color: "#e74c3c" },
@@ -237,6 +218,13 @@
       1017: "4DX",
       1032: "ScreenX",
       1054: "D-BOX",
+      1027: "D-BOX",
+      1036: "Dolby Atmos",
+      1079: "IMAX 70MM",
+      1109: "PLF",
+      1120: "IMAX",
+      1212: "Prime at AMC",
+      1245: "MX4D",
     };
     // Amenity IDs that are seat/service features — never shown as a format badge.
     const IGNORE_AMENITY_IDS = new Set([2011,1012,1071,1088,1283,2012,1029,1150,1354,1573,1003,1051,1028,1004]);
@@ -333,7 +321,7 @@
           dist,
           _movies,
         };
-      });
+      }).sort((a, b) => a.dist - b.dist);
     }
 
     // Fandango genre strings → emoji (supplements TMDB GENRE_EMOJI)
@@ -528,6 +516,10 @@
       return MYSTERY_EVENTS.find(e => e.pattern.test(title)) || null;
     }
 
+    // A moviegoing day runs until 4 AM, so late shows and late plans stay on the evening they belong to.
+    const DAY_ROLLOVER_HOUR = 4;
+    const appDay = () => new Date(Date.now() - DAY_ROLLOVER_HOUR * 3600000);
+
     // ── Showtime string → minutes from midnight ───────────────────────────────
     function parseShowtime(timeStr) {
       if (timeStr == null) return null;
@@ -539,6 +531,7 @@
         let h = parseInt(mFan[1], 10), m = parseInt(mFan[2], 10);
         if (mFan[3].toLowerCase() === "p" && h !== 12) h += 12;
         if (mFan[3].toLowerCase() === "a" && h === 12) h = 0;
+        if (h < DAY_ROLLOVER_HOUR) h += 24; // Fandango lists 12:55a under the previous evening's date
         return h * 60 + m;
       }
       // Standard "10:30 AM" / "10:30 PM"
@@ -621,7 +614,8 @@
             // Pick the best result: prefer year match, then fall back to top result
             let hit = null;
             if (year) {
-              hit = (sd.results || []).find(r => r.release_date?.startsWith(year));
+              const sameYear = (sd.results || []).filter(r => r.release_date?.startsWith(year));
+              hit = sameYear.find(r => r.title.toLowerCase() === cleanTitle.toLowerCase()) || sameYear[0];
             }
             hit = hit || sd.results?.[0];
             // If still nothing with year, retry without year constraint
@@ -633,7 +627,7 @@
             }
             if (!hit) return m; // no TMDB match — keep basic info
 
-            const dr = await fetch(`${proxyUrl}/tmdb/movie/${hit.id}?append_to_response=credits,videos`);
+            const dr = await fetch(`${proxyUrl}/tmdb/movie/${hit.id}?append_to_response=credits,videos,keywords`);
             const d  = await dr.json();
             if (!dr.ok) {
               console.warn("[TH] TMDB detail HTTP", dr.status, "for", m.title, "—", d?.error || "unknown error");
@@ -652,9 +646,11 @@
             const enrichment = {
               title:      d.title || m.title,
               genre:      d.genres?.map(g => g.name).join(", ") || m.genre,
-              runtime:    d.runtime  || m.runtime || 120,
+              // Sources disagree by up to ~10 min; the longer one never makes you miss the next film
+              runtime:    m.runtimeEst ? (d.runtime || m.runtime) : Math.max(d.runtime || 0, m.runtime),
+              runtimeEst: m.runtimeEst && !d.runtime,
               emoji:      GENRE_EMOJI[primaryGenre] || "🎬",
-              postCredits:POST_CREDITS_IDS.has(d.id),
+              postCredits:(d.keywords?.keywords || []).some(k => /creditsstinger$/.test(k.name)),
               director:   d.credits?.crew?.find(c => c.job === "Director")?.name || "",
               cast:       d.credits?.cast?.slice(0, 3).map(c => c.name) || [],
               tmdbScore:  d.vote_average ? d.vote_average.toFixed(1) : "?",
@@ -677,7 +673,7 @@
 
     // ── Utilities ────────────────────────────────────────────────────────────
     function toTime(min) {
-      const h = Math.floor(min / 60), m = min % 60;
+      const h = Math.floor(min / 60) % 24, m = min % 60;
       const ampm = h >= 12 ? "PM" : "AM";
       const hour = h > 12 ? h - 12 : h === 0 ? 12 : h;
       return `${hour}:${m.toString().padStart(2, "0")} ${ampm}`;
@@ -698,22 +694,43 @@
     function gapColor(g) { return g < 5 ? "#e74c3c" : g < 15 ? "#f39c12" : "#2ecc71"; }
     function gapEmoji(g) { return g < 5 ? "⚠️" : g < 15 ? "🟡" : "✅"; }
 
-    const DAY_START = 9 * 60, DAY_END = 23 * 60, DAY_DUR = DAY_END - DAY_START;
+    const DAY_START = 9 * 60, DAY_END = 26 * 60, DAY_DUR = DAY_END - DAY_START;
     const pct      = (m) => `${Math.max(0, Math.min(100, ((m - DAY_START) / DAY_DUR) * 100))}%`;
     const widthPct = (m) => `${Math.max(0, (m / DAY_DUR) * 100)}%`;
 
     function getDateOptions() {
       return Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(); d.setDate(d.getDate() + i);
+        const d = appDay(); d.setDate(d.getDate() + i);
         return {
           label: i === 0 ? "Today" : i === 1 ? "Tomorrow"
             : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }),
           isToday: i === 0,
+          iso: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
           dateStr: d.toDateString(), // e.g. "Sat Apr 19 2026" — used for persistence + midnight detection
         };
       });
     }
-    function getNowMinutes() { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); }
+    function getNowMinutes() {
+      const n = new Date(), h = n.getHours();
+      return (h < DAY_ROLLOVER_HOUR ? h + 24 : h) * 60 + n.getMinutes();
+    }
+
+    // Shared link: #plan=<movieId>:<minutes>,...&t=<theaterId>&z=<zip>&r=<radius>&d=<YYYY-MM-DD>
+    // Older links carry only plan= and still work when the right theater is already selected.
+    const SHARED = (() => {
+      const q = new URLSearchParams(window.location.hash.slice(1));
+      if (!q.get("plan")) return null;
+      const plan = q.get("plan").split(",").map(p => {
+        const [movieId, posted] = p.split(":").map(Number);
+        return { movieId, posted };
+      });
+      if (!plan.every(e => Number.isFinite(e.movieId) && Number.isFinite(e.posted))) return null;
+      const complete = q.get("t") && /^\d{5}$/.test(q.get("z") || "") && q.get("d");
+      if (!complete) return { plan };
+      const dateIdx = getDateOptions().findIndex(d => d.iso === q.get("d"));
+      if (dateIdx < 0) return { expired: true };
+      return { plan, theaterId: q.get("t"), zip: q.get("z"), radius: Math.min(25, Number(q.get("r")) || 10), dateIdx };
+    })();
 
     function makeTheme(mode) {
       const dk = mode === "dark";
@@ -828,74 +845,63 @@
       }
     }
 
-    // ── Combo Web Worker ─────────────────────────────────────────────────────
-    // generateAllCombos + generateJustPicksCombos run off the main thread so
-    // the UI never freezes on large multiplexes.  Serialised as a string so
-    // this stays a single-file app — no build step needed.
+    // ── Schedule search (Web Worker) ─────────────────────────────────────────
+    // Exhaustive: for a given first showing and movie order, taking each next movie at its
+    // earliest showing that fits is never worse, so later showings needn't be tried.
+    // Serialised as a string so this stays a single-file app — no build step needed.
     const COMBO_WORKER_CODE = `
-      const CAP = 500;
-      const realStart = (p, offset) => p + offset;
-      const effectiveEnd = (movieId, p, runtimes, offset, skipCredits, ce) =>
-        realStart(p, offset) + (runtimes[movieId] || 120) - (skipCredits ? ce : 0);
-
-      function generateAllCombos(screenings, buffer, offset, runtimes, skipCredits, ce) {
-        const results = [];
-        function bt(cur) {
-          if (results.length >= CAP) return;
-          if (cur.length >= 2) results.push([...cur]);
-          if (cur.length >= 4) return;
-          const last = cur[cur.length - 1];
-          const end  = effectiveEnd(last.movieId, last.posted, runtimes, offset, skipCredits, ce);
-          for (const s of screenings) {
-            if (results.length >= CAP) break;
-            if (cur.some(c => c.movieId === s.movieId)) continue;
-            if (realStart(s.posted, offset) >= end + buffer) { cur.push(s); bt(cur); cur.pop(); }
-          }
-        }
-        screenings.forEach(s => { if (results.length < CAP) bt([s]); });
-        return results;
-      }
-
-      function permutations(arr) {
-        if (arr.length <= 1) return [[...arr]];
-        return arr.flatMap((v, i) =>
-          permutations([...arr.slice(0, i), ...arr.slice(i + 1)]).map(p => [v, ...p])
-        );
-      }
-
-      function generateJustPicksCombos(lockMovieIds, lockEntries, lockScreenings, buffer, offset, runtimes, skipCredits, ce) {
-        const perms   = permutations(lockMovieIds);
-        const results = [];
-        for (const perm of perms) {
-          (function bt(idx, current, lastEnd) {
-            if (idx === perm.length) {
-              if (current.length >= 2) results.push([...current]);
-              return;
-            }
-            const mid   = perm[idx];
-            const entry = lockEntries.find(e => Number(e.movieId) === mid);
-            const times = entry && entry.showtime ? [Number(entry.showtime)] : (lockScreenings[mid] || []);
-            for (const posted of times) {
-              if (idx === 0 || realStart(posted, offset) >= lastEnd + buffer) {
-                current.push({ movieId: mid, posted });
-                bt(idx + 1, current, effectiveEnd(mid, posted, runtimes, offset, skipCredits, ce));
-                current.pop();
-              }
-            }
-          })(0, [], 0);
-        }
-        return results;
-      }
-
-      self.onmessage = function({ data }) {
-        const { id, screenings, buffer, offset, runtimes, skipCredits, ce,
-                lockMovieIds, lockEntries, lockScreenings } = data;
-        const allCombos = generateAllCombos(screenings, buffer, offset, runtimes, skipCredits, ce);
-        const justPicksCombos = (lockMovieIds && lockMovieIds.length >= 2)
-          ? generateJustPicksCombos(lockMovieIds, lockEntries, lockScreenings, buffer, offset, runtimes, skipCredits, ce)
-          : null;
-        self.postMessage({ id, allCombos, justPicksCombos });
+      const KEEP = 3;
+      const MAX_NODES = 2000000; // shortcut: ~7x the largest theater measured; prune by bound if this is ever hit
+      const RANK = {
+        most:     (a, b) => b.movieCount - a.movieCount || a.totalGap - b.totalGap,
+        gaps:     (a, b) => a.totalGap - b.totalGap || b.movieCount - a.movieCount,
+        shortest: (a, b) => a.totalTime - b.totalTime || b.movieCount - a.movieCount,
+        picks:    (a, b) => a.totalGap - b.totalGap || a.totalTime - b.totalTime,
       };
+      function keepBest(list, item, rank) {
+        if (list.length === KEEP && rank(item, list[KEEP - 1]) >= 0) return;
+        list.push({ ...item, combo: [...item.combo] });
+        list.sort(rank);
+        if (list.length > KEEP) list.pop();
+      }
+      // locks: [{ movieId, showtime? }] must all appear. best = everything that fits; picks = only the locked movies.
+      function search({ screenings, buffer, runtimes, skipCredits, ce, preset, locks }) {
+        const times = new Map();
+        for (const s of screenings) {
+          const lock = locks.find(l => l.movieId === s.movieId);
+          if (lock && lock.showtime && lock.showtime !== s.posted) continue;
+          if (!times.has(s.movieId)) times.set(s.movieId, []);
+          times.get(s.movieId).push(s.posted); // screenings arrive sorted
+        }
+        const films = [...times];
+        const best = [], picks = [], cur = [], used = new Set();
+        let nodes = 0;
+        // End relative to posted times: every film has the same preshow, so it cancels out.
+        const endOf = (id, p) => p + (runtimes[id] || 120) - (skipCredits ? ce : 0);
+        (function go(end, gap, locked) {
+          if (++nodes > MAX_NODES) return;
+          if (cur.length >= 2 && locked === locks.length) {
+            const item = { combo: cur, movieCount: cur.length, totalGap: gap, totalTime: end - cur[0].posted };
+            if (locks.length === cur.length) keepBest(picks, item, RANK.picks);
+            else keepBest(best, item, RANK[preset]);
+          }
+          for (const [id, posts] of films) {
+            if (used.has(id)) continue;
+            const next = cur.length ? posts.find(p => p >= end + buffer) : undefined;
+            if (cur.length && next === undefined) continue;
+            used.add(id);
+            const nowLocked = locked + (locks.some(l => l.movieId === id) ? 1 : 0);
+            for (const p of cur.length ? [next] : posts) {
+              cur.push({ movieId: id, posted: p });
+              go(endOf(id, p), cur.length > 1 ? gap + p - end : 0, nowLocked);
+              cur.pop();
+            }
+            used.delete(id);
+          }
+        })(0, 0, 0);
+        return { best, picks };
+      }
+      self.onmessage = ({ data }) => self.postMessage({ id: data.id, ...search(data) });
     `;
 
     // ── localStorage helpers ─────────────────────────────────────────────────
@@ -937,12 +943,13 @@
       });
       const [buffer,      setBuffer]      = useState(() => fromStorage('th_buffer', 10));
       const [plan,        setPlan]        = useState(() => {
-        // Only restore plan if it was saved today — stale plans from other days are discarded
-        const savedDate = fromStorage('th_savedDate', null);
-        const today = new Date().toDateString();
-        return savedDate === today ? fromStorage('th_plan', []) : [];
+        // A plan belongs to the date it was made for — keep it until that day has passed
+        if (SHARED) return [];
+        const planDate = fromStorage('th_selectedDateStr', null);
+        return getDateOptions().some(d => d.dateStr === planDate) ? fromStorage('th_plan', []) : [];
       });
       const [dateIdx,     setDateIdx]     = useState(() => {
+        if (SHARED?.zip) return SHARED.dateIdx;
         // Restore the selected date by matching the saved date string against today's options
         const savedDateStr = fromStorage('th_selectedDateStr', null);
         if (!savedDateStr) return 0;
@@ -976,8 +983,9 @@
       const selectedTheaterRef   = React.useRef(null);   // mirrors selectedTheater without causing effect re-fires
       const handleQuickPlanRef   = React.useRef(null);   // always-current ref so debounced timer isn't a stale closure
       const handleLockInRef      = React.useRef(null);
-      const pendingHashPlanRef   = React.useRef(null);   // shared-URL plan entries waiting for movies to load
+      const pendingHashPlanRef   = React.useRef(SHARED?.plan || null);   // shared-URL plan entries waiting for movies to load
       const hashPlanAttemptedRef = React.useRef(false);
+      const sharedTheaterIdRef   = React.useRef(SHARED?.theaterId || null);
       const comboWorkerRef       = React.useRef(null);   // Web Worker instance for combo generation
       const comboReqIdRef        = React.useRef(0);      // increments each request; stale responses are discarded
       const onComboResultRef     = React.useRef(null);   // { id, fn } — callback for current pending worker result
@@ -987,7 +995,7 @@
       const ftueMovieGridRef                = React.useRef(null);   // movie grid
       const ftuePlanAnchorRef               = React.useRef(null);   // Plan My Day section (step 4 spotlight)
       const ftueTheaterSelectedManuallyRef  = React.useRef(false);  // true when user picks theater during FTUE (not restored from localStorage)
-      const [selectedTheater,  setSelectedTheater]  = useState(() => fromStorage('th_selectedTheater', null));
+      const [selectedTheater,  setSelectedTheater]  = useState(() => SHARED?.zip ? null : fromStorage('th_selectedTheater', null));
       const [theaterOpen,      setTheaterOpen]      = useState(() => {
         // First-ever visit: always start with theater panel open so zip input is visible
         if (PROXY_URL) {
@@ -999,7 +1007,7 @@
       });
       // FTUE: shown once ever (not once per day) — th_ftue_done persists after first completion
       const [ftueStep,         setFtueStep]         = useState(() => {
-        if (!PROXY_URL) return 0; // skip in demo mode
+        if (!PROXY_URL || SHARED) return 0; // skip in demo mode and when opening a friend's plan
         try {
           return localStorage.getItem('th_ftue_done') === 'true' ? 0 : 1;
         } catch { return 0; } // if localStorage blocked (private browsing), skip FTUE
@@ -1008,13 +1016,13 @@
       // Session hints: shown once per session at key moments
       const [sessionHintsShown, setSessionHintsShown] = useState({ theaterLoad: false, firstMovie: false, planOpen: false });
       const [currentHint,      setCurrentHint]      = useState(null);
-      const [theaterQuery,     setTheaterQuery]     = useState(() => fromStorage('th_theaterQuery', ""));
+      const [theaterQuery,     setTheaterQuery]     = useState(() => SHARED?.zip || fromStorage('th_theaterQuery', ""));
       const [zipError,         setZipError]         = useState(false);
-      const [theaterRadius,    setTheaterRadius]    = useState(() => fromStorage('th_theaterRadius', 10));
+      const [theaterRadius,    setTheaterRadius]    = useState(() => SHARED?.radius || fromStorage('th_theaterRadius', 10));
       const [geoLoading,       setGeoLoading]       = useState(false);
       const [geoBlocked,       setGeoBlocked]       = useState(false);
       const [windowWidth,      setWindowWidth]      = useState(window.innerWidth);
-      const [todayStr,         setTodayStr]         = useState(() => new Date().toDateString());
+      const [todayStr,         setTodayStr]         = useState(() => appDay().toDateString());
 
       // ── Live data state ───────────────────────────────────────────────────────
       const [movies,          setMovies]          = useState([]);
@@ -1031,6 +1039,7 @@
       const T           = useMemo(() => makeTheme(theme), [theme]);
       const dateOptions = useMemo(() => getDateOptions(), [todayStr]); // re-computes when date rolls over midnight
       const isToday     = dateOptions[dateIdx].isToday;
+      const dateStr     = dateOptions[dateIdx].dateStr;
       const nowMinutes  = getNowMinutes();
       const offset      = preshowOffset;
       const isMobile    = windowWidth <= 768;
@@ -1143,31 +1152,8 @@
         }
       };
 
-      // ── Combo generation ─────────────────────────────────────────────────
-      // generateAllCombos and generateJustPicksCombos run in a Web Worker (see COMBO_WORKER_CODE above).
-      // A synchronous main-thread fallback kicks in automatically if Worker creation fails.
-      // See sendComboRequest / buildWorkerData below.
-
-      const scoreCombo = (combo) => {
-        const first = realStart(combo[0].posted);
-        const last  = effectiveEnd(combo[combo.length-1].movieId, combo[combo.length-1].posted);
-        let totalGap = 0;
-        for (let i = 1; i < combo.length; i++)
-          totalGap += realStart(combo[i].posted) - effectiveEnd(combo[i-1].movieId, combo[i-1].posted);
-        return { movieCount: combo.length, totalGap, totalTime: last - first };
-      };
-
-      const dedupeSlice = (scored, n = 3) => {
-        const seen = new Set(), out = [];
-        for (const item of scored) {
-          const key = item.combo.map(s => `${s.movieId}:${s.posted}`).join(",");
-          if (!seen.has(key)) { seen.add(key); out.push(item); }
-          if (out.length === n) break;
-        }
-        return out;
-      };
-
       const handleQuickPlan = (preset) => {
+        if (isLoadingData) { showToast("⏳ Showtimes are still loading"); return; }
         if (!selectedTheater || movies.length === 0) {
           showToast("📍 Pick a theater first ↑");
           setTheaterOpen(true);
@@ -1176,19 +1162,15 @@
         }
         setQuickPreset(preset); setNoComboMsg(""); setNoComboIsGeneral(false); setIsPlanning(true);
         setQuickSuggestions([]); setLockJustPicks([]); setLockFillGaps([]);
-        sendComboRequest(buildWorkerData(), ({ allCombos }) => {
+        sendComboRequest({ ...buildWorkerData(), preset, locks: [] }, ({ best }) => {
           setIsPlanning(false);
-          if (!allCombos.length) { setQuickSuggestions([]); setNoComboMsg(""); setNoComboIsGeneral(true); return; }
-          const scored = allCombos.map(c => ({ combo: c, ...scoreCombo(c) }));
-          const sorted =
-            preset === "most" ? [...scored].sort((a,b) => b.movieCount-a.movieCount || a.totalGap-b.totalGap) :
-            preset === "gaps" ? [...scored].sort((a,b) => a.totalGap-b.totalGap     || b.movieCount-a.movieCount) :
-                                [...scored].sort((a,b) => a.totalTime-b.totalTime   || b.movieCount-a.movieCount);
-          setQuickSuggestions(dedupeSlice(sorted));
+          setNoComboIsGeneral(!best.length);
+          setQuickSuggestions(best);
         });
       };
 
       const handleLockIn = () => {
+        if (isLoadingData) { showToast("⏳ Showtimes are still loading"); return; }
         if (!selectedTheater || movies.length === 0) {
           showToast("📍 Pick a theater first ↑");
           setTheaterOpen(true);
@@ -1207,43 +1189,14 @@
 
         const names = valid.map(e => movies.find(m => m.id === Number(e.movieId))?.title).filter(Boolean);
 
-        // Build lock-specific data for the worker's justPicksCombos path
-        const lockMovieIds = valid.length >= 2
-          ? valid.map(e => movies.find(m => String(m.id) === String(e.movieId))?.id ?? Number(e.movieId))
-          : null;
-        const lockScreenings = {};
-        if (lockMovieIds) {
-          lockMovieIds.forEach(mid => {
-            lockScreenings[mid] = (showtimes[mid] || []).filter(p => isJoinable(p));
-          });
-        }
-
-        const workerData = { ...buildWorkerData(), lockMovieIds, lockEntries: valid, lockScreenings };
-
-        sendComboRequest(workerData, ({ allCombos, justPicksCombos }) => {
+        const locks = valid.map(e => ({ movieId: Number(e.movieId), showtime: Number(e.showtime) || null }));
+        sendComboRequest({ ...buildWorkerData(), preset: "most", locks }, ({ best, picks }) => {
           setIsPlanning(false);
-
-          // ── Section 1: Just your picks ───────────────────────────────────
-          if (justPicksCombos?.length) {
-            const scored = justPicksCombos.map(c => ({ combo: c, ...scoreCombo(c) }));
-            const sorted = [...scored].sort((a,b) => a.totalGap - b.totalGap || a.totalTime - b.totalTime);
-            setLockJustPicks(dedupeSlice(sorted));
-          }
-
-          // ── Section 2: Fill the gaps ─────────────────────────────────────
-          const filtered = allCombos.filter(combo =>
-            valid.every(entry =>
-              combo.some(s => s.movieId === Number(entry.movieId) && (!entry.showtime || s.posted === Number(entry.showtime)))
-            )
-          );
-          if (filtered.length) {
-            const scored = filtered.map(c => ({ combo: c, ...scoreCombo(c) }));
-            const sorted = [...scored].sort((a,b) => b.movieCount-a.movieCount || a.totalGap-b.totalGap);
-            setLockFillGaps(dedupeSlice(sorted));
-          }
+          setLockJustPicks(picks);
+          setLockFillGaps(best);
 
           // ── No results at all ────────────────────────────────────────────
-          if (!filtered.length && !(justPicksCombos?.length)) {
+          if (!best.length && !picks.length) {
             setNoComboMsg(names.length > 1
               ? `No valid schedule found for ${names.join(" + ")}. Try different showtimes, reduce your buffer, or enable Skip Credits.`
               : `No valid combinations found around "${names[0]}". Try a different showtime or reduce your buffer.`
@@ -1320,16 +1273,21 @@
         setToast(msg);
         toastTimerRef.current = setTimeout(() => setToast(""), 2500);
       };
+      const clearListings = () => { ++movieGenRef.current; setMovies([]); setShowtimes({}); setFormats({}); setIsLoadingMeta(false); };
+      // Old listings are cleared straight away so one day's times never show under another date
+      const changeDate = (i) => { setDateIdx(i); clearListings(); };
       // Save current plan for undo (used when theater change or reset clears it)
       const offerUndo = (savedPlan) => {
         if (!savedPlan.length) return;
-        setUndoPlan(savedPlan);
+        setUndoPlan({ plan: savedPlan, dateIdx, theater: selectedTheater });
         if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
         undoTimerRef.current = setTimeout(() => setUndoPlan(null), 5000);
       };
       const handleUndo = () => {
         if (undoPlan) {
-          setPlan(undoPlan);
+          if (undoPlan.dateIdx !== dateIdx) changeDate(undoPlan.dateIdx);
+          if (undoPlan.theater?.id !== selectedTheater?.id) applyTheater(undoPlan.theater);
+          setPlan(undoPlan.plan);
           setUndoPlan(null);
           if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
           showToast("↩️ Plan restored!");
@@ -1363,7 +1321,8 @@
 
       // ── Shareable URL ────────────────────────────────────────────────────
       const copyLink = () => {
-        const hash = plan.map(s => `${s.movieId}:${s.posted}`).join(',');
+        const hash = plan.map(s => `${s.movieId}:${s.posted}`).join(',')
+          + `&t=${encodeURIComponent(selectedTheater?.id ?? "")}&z=${theaterQuery.trim()}&r=${theaterRadius}&d=${dateOptions[dateIdx].iso}`;
         const url  = `${window.location.origin}${window.location.pathname}#plan=${hash}`;
         copyToClipboard(url, () => showToast("🔗 Link copied!"));
       };
@@ -1375,7 +1334,7 @@
       // Each call bumps movieGenRef so any in-flight TMDB enrichment from a previous
       // theater / date selection is silently discarded — no stale overwrites.
       const loadMoviesForTheater = (t) => {
-        if (!t._movies?.length) return;
+        if (!t._movies?.length) { clearListings(); return; }
         const gen = ++movieGenRef.current;
         const basicMovies = t._movies.map(fm => {
           const mystery = detectMysteryEvent(fm.title);
@@ -1384,9 +1343,10 @@
             title: mystery ? mystery.title : fm.title,
             genre: mystery ? mystery.genre : (fm.genres || []).join(", "),
             rating: (mystery && (!fm.rating || fm.rating === "NR")) ? mystery.rating : (fm.rating || "NR"),
-            runtime: fm.runtime ? parseInt(fm.runtime, 10) : (mystery ? mystery.runtime : 120),
+            runtime: fm.runtime || (mystery ? mystery.runtime : 120),
+            runtimeEst: !fm.runtime,
             emoji: mystery ? mystery.emoji : emojiFromFandangoGenres(fm.genres),
-            postCredits: POST_CREDITS_IDS.has(fm.id),
+            postCredits: false, // filled in from TMDB keywords
             isMystery: !!mystery,
             director: "", cast: [], tmdbScore: "?",
             posterPath: null,
@@ -1415,32 +1375,35 @@
         }
       };
 
+      const applyTheater = (t) => {
+        setSelectedTheater(t);
+        const resolvedChain = CHAIN_DATA[t?.chain] ? t.chain : "Independent";
+        setChain(resolvedChain);
+        setPreshowOffset(CHAIN_DATA[resolvedChain].offset);
+        if (t) loadMoviesForTheater(t); else clearListings();
+      };
+
       const selectTheater = (t) => {
         if (ftueStep > 0) ftueTheaterSelectedManuallyRef.current = true;
         offerUndo(plan); // save plan before clearing — user can undo for 5s
-        setSelectedTheater(t);
-        const resolvedChain = CHAIN_DATA[t.chain] ? t.chain : "AMC";
-        setChain(resolvedChain);
-        setPreshowOffset(CHAIN_DATA[resolvedChain]?.offset ?? 20);
+        applyTheater(t);
         setTheaterOpen(false);
         showToast(plan.length > 0 ? "📍 Theater updated — plan cleared" : "📍 Theater settings loaded");
         setPlan([]); setExpandedId(null); setExcludedIds([]); setQuickSuggestions([]); setLockJustPicks([]); setLockFillGaps([]); setNoComboMsg(""); setNoComboIsGeneral(false); setQuickPreset(null);
 
-        if (t._movies?.length && PROXY_URL) {
-          loadMoviesForTheater(t);
-        } else if (!t._movies?.length) {
+        if (!t._movies?.length) {
           showToast("⚠️ No showtime data for this theater — try a different one");
         }
       };
 
       // ── Fetch theater list from Fandango NAPI via proxy ─────────────────────
-      const fetchTheaters = React.useCallback(async (zip, dateStr, radius) => {
-        if (!PROXY_URL) return;
+      const fetchTheaters = React.useCallback(async (zip, isoDate, radius, signal) => {
         setIsLoadingData(true); setDataError(null);
         try {
-          const res = await fetch(`${PROXY_URL}/theaters?zip=${encodeURIComponent(zip)}&date=${dateStr}&radius=${radius || 10}`);
+          const res = await fetch(`${PROXY_URL}/theaters?zip=${encodeURIComponent(zip)}&date=${isoDate}&radius=${radius || 10}`, { signal });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const raw = await res.json();
+          if (signal.aborted) return null;
           const parsed = parseFandangoResponse(raw);
           if (parsed.length > 0) {
             setTheaters(parsed);
@@ -1452,11 +1415,12 @@
             showToast("⚠️ No theaters found for this zip — try a different area");
           }
         } catch(e) {
+          if (signal.aborted) return null;
           console.warn("[TH] fetchTheaters failed:", e.message);
           setDataError(e.message);
           showToast("⚠️ Couldn't load showtimes right now — check your connection and try again");
         } finally {
-          setIsLoadingData(false);
+          if (!signal.aborted) setIsLoadingData(false);
         }
         return null;
       }, []);
@@ -1500,44 +1464,24 @@
       };
 
       // ── Refs so visibility handler always sees current values without re-registering ──
-      const planRef     = React.useRef(plan);     planRef.current     = plan;
-      const dateIdxRef  = React.useRef(dateIdx);  dateIdxRef.current  = dateIdx;
-      const offsetRef   = React.useRef(offset);   offsetRef.current   = offset;
+      const dateStrRef  = React.useRef(dateStr);  dateStrRef.current  = dateStr;
       const todayStrRef = React.useRef(todayStr); todayStrRef.current = todayStr;
       // Keep selectedTheaterRef current without adding it to effect dep arrays
       selectedTheaterRef.current = selectedTheater;
 
-      // ── Page Visibility: re-validate plan when tab regains focus ─────────
+      // ── Page Visibility: move to the new day when the tab regains focus ─────
+      // Started movies stay in the plan — people check it between films.
       React.useEffect(() => {
         const handleVisibility = () => {
           if (document.visibilityState !== 'visible') return;
-          const currentToday = new Date().toDateString();
-
-          // ── Midnight rollover ─────────────────────────────────────────────
-          if (currentToday !== todayStrRef.current) {
-            setTodayStr(currentToday);
-            setDateIdx(0);
-            setPlan([]);
-            setToast("🌅 New day! Your plan has been cleared.");
-            setTimeout(() => setToast(""), 3500);
-            return;
-          }
-
-          // ── Same day: trim any showtimes that have already started ────────
-          if (dateIdxRef.current === 0 && planRef.current.length > 0) {
-            const now = getNowMinutes();
-            const staleIdx = planRef.current.findIndex(s => s.posted + offsetRef.current <= now);
-            if (staleIdx !== -1) {
-              const kept = planRef.current.slice(0, staleIdx);
-              setPlan(kept);
-              const removed = planRef.current.length - kept.length;
-              const msg = kept.length > 0
-                ? `⏰ ${removed} showtime${removed > 1 ? 's' : ''} removed — already started`
-                : "⏰ Showtimes have passed — plan cleared";
-              setToast(msg);
-              setTimeout(() => setToast(""), 3500);
-            }
-          }
+          const currentToday = appDay().toDateString();
+          if (currentToday === todayStrRef.current) return;
+          setTodayStr(currentToday);
+          const idx = getDateOptions().findIndex(d => d.dateStr === dateStrRef.current);
+          if (idx >= 0) { setDateIdx(idx); return; } // planned day is still ahead
+          changeDate(0);
+          setPlan([]);
+          showToast("🌅 New day! Yesterday's plan has been cleared.");
         };
 
         document.addEventListener('visibilitychange', handleVisibility);
@@ -1591,7 +1535,7 @@
         screenings.sort((a, b) => realStart(a.posted) - realStart(b.posted));
         const runtimes = {};
         movies.forEach(m => { runtimes[m.id] = m.runtime || 120; });
-        return { screenings, buffer, offset, runtimes, skipCredits, ce: CREDITS_ESTIMATE };
+        return { screenings, buffer, runtimes, skipCredits, ce: CREDITS_ESTIMATE };
       };
 
       // Sends a combo request to the worker (or falls back to sync if worker unavailable).
@@ -1601,26 +1545,11 @@
         if (comboWorkerRef.current) {
           comboWorkerRef.current.postMessage({ ...workerData, id });
         } else {
-          // Synchronous fallback: run on main thread if Worker creation failed
+          // No Worker support: run the same code on the main thread
           setTimeout(() => {
-            const { screenings, buffer: buf, offset: off, runtimes, skipCredits: sc, ce } = workerData;
-            const CAP = 500;
-            const realStartS = p => p + off;
-            const effectiveEndS = (mid, p) => realStartS(p) + (runtimes[mid] || 120) - (sc ? ce : 0);
-            const results = [];
-            function bt(cur) {
-              if (results.length >= CAP) return;
-              if (cur.length >= 2) results.push([...cur]);
-              if (cur.length >= 4) return;
-              const last = cur[cur.length - 1], end = effectiveEndS(last.movieId, last.posted);
-              for (const s of screenings) {
-                if (results.length >= CAP) break;
-                if (cur.some(c => c.movieId === s.movieId)) continue;
-                if (realStartS(s.posted) >= end + buf) { cur.push(s); bt(cur); cur.pop(); }
-              }
-            }
-            screenings.forEach(s => { if (results.length < CAP) bt([s]); });
-            onComboResultRef.current?.id === id && onResult({ id, allCombos: results, justPicksCombos: null });
+            const self = { postMessage: d => { if (onComboResultRef.current?.id === id) onResult(d); } };
+            new Function("self", COMBO_WORKER_CODE)(self);
+            self.onmessage({ data: { ...workerData, id } });
           }, 0);
         }
       };
@@ -1632,51 +1561,36 @@
       React.useEffect(() => {
         if (!PROXY_URL) return;
         const zip = theaterQuery.trim();
-        if (!zip || !/^\d{5}$/.test(zip)) return;
-        if (fetchTimerRef.current) clearTimeout(fetchTimerRef.current);
+        if (!/^\d{5}$/.test(zip)) { setIsLoadingData(false); return; }
+        setIsLoadingData(true);
+        const ctrl = new AbortController(); // a newer zip/date/radius cancels this request
         fetchTimerRef.current = setTimeout(async () => {
-          // Convert stored dateStr (e.g. "Sat Apr 19 2026") → "YYYY-MM-DD" for Fandango
-          const d = new Date(dateOptions[dateIdx]?.dateStr || Date.now());
-          const dateStr = d.toISOString().slice(0, 10);
-          const parsed = await fetchTheaters(zip, dateStr, theaterRadius);
-          // If a theater was already selected, refresh its movies for the new date.
-          // selectedTheaterRef stays current without being in the dep array.
-          if (parsed && selectedTheaterRef.current?.id) {
-            const updated = parsed.find(t => t.id === selectedTheaterRef.current.id);
-            if (updated?._movies?.length) {
-              // Update selectedTheater to the fresh version and reload movies
-              setSelectedTheater(updated);
-              setPlan([]); setExpandedId(null); setQuickSuggestions([]);
-              setLockJustPicks([]); setLockFillGaps([]); setNoComboMsg(""); setNoComboIsGeneral(false); setQuickPreset(null);
-              loadMoviesForTheater(updated);
-              showToast("📅 Date changed — listings refreshed");
-            }
+          const parsed = await fetchTheaters(zip, dateOptions[dateIdx].iso, theaterRadius, ctrl.signal);
+          if (!parsed) return;
+          const sharedId = sharedTheaterIdRef.current;
+          if (sharedId) {
+            sharedTheaterIdRef.current = null;
+            const shared = parsed.find(t => t.id === sharedId);
+            if (shared) selectTheater(shared);
+            else { pendingHashPlanRef.current = null; showToast("⚠️ Couldn't find the theater from that shared plan"); }
+            return;
           }
+          // Refresh the selected theater's listings. The plan is left alone: changing the date
+          // already clears it, and reloading the page or widening the radius must not.
+          const current = selectedTheaterRef.current;
+          const updated = current && (parsed.find(t => t.id === current.id) || parsed.find(t => t.name === current.name));
+          if (updated) { setSelectedTheater(updated); loadMoviesForTheater(updated); }
         }, 600);
-        return () => clearTimeout(fetchTimerRef.current);
-      }, [theaterQuery, dateIdx, theaterRadius]); // eslint-disable-line
+        return () => { clearTimeout(fetchTimerRef.current); ctrl.abort(); };
+      }, [theaterQuery, dateStr, theaterRadius]); // eslint-disable-line
 
 
-      // ── Shareable URL: parse #plan= on mount, apply once movies are loaded ──
-      // Split into two effects so live-data movie IDs are validated against real
-      // movies (not demo movies that happen to be in state at mount time).
+      // ── Shared link: clear the hash so a refresh doesn't re-trigger it ──────
       React.useEffect(() => {
-        const hash = window.location.hash;
-        if (!hash) return;
-        const match = hash.match(/^#plan=(.+)$/);
-        if (!match) return;
-        try {
-          const entries = match[1].split(',').map(p => {
-            const [mid, posted] = p.split(':').map(Number);
-            return { movieId: mid, posted };
-          });
-          if (entries.length > 0 && entries.every(e => !isNaN(e.movieId) && !isNaN(e.posted))) {
-            pendingHashPlanRef.current = entries;
-            // Clear the hash now so a page refresh doesn't re-trigger
-            history.replaceState(null, '', window.location.pathname + window.location.search);
-          }
-        } catch {}
-      }, []); // runs once on mount
+        if (!SHARED) return;
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        if (SHARED.expired) showToast("📅 That shared plan was for a day that has passed");
+      }, []);
 
       // When movies + showtimes are available, validate & apply the shared plan.
       // Tries twice: once with basic movies, once after TMDB enrichment settles.
@@ -1706,36 +1620,9 @@
         showToast("⚠️ Couldn't load shared plan — showtimes may have changed or the theater is different");
       }, [movies, showtimes]); // eslint-disable-line
 
-      // ── Reload movies from saved theater on page refresh ─────────────────
-      // plan is persisted but movies are not — without this, a saved plan
-      // renders with movies=[] and crashes on movie.runtime / movie.title access.
-      // _movies is stripped from localStorage to prevent quota bloat, so on
-      // reload we re-fetch theaters from the API and re-hydrate the saved one.
-      React.useEffect(() => {
-        if (!PROXY_URL || movies.length > 0) return;
-        if (selectedTheater?._movies?.length) {
-          // Safety path — shouldn't occur since we strip _movies on save
-          loadMoviesForTheater(selectedTheater);
-        } else if (selectedTheater && theaterQuery.trim()) {
-          // Normal reload path — fetch fresh showtimes and restore selected theater
-          const d = new Date(dateOptions[dateIdx]?.dateStr || Date.now());
-          const dateStr = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-          fetchTheaters(theaterQuery.trim(), dateStr, theaterRadius).then(results => {
-            if (!results) return;
-            const match = results.find(t => t.id === selectedTheater.id) ||
-                          results.find(t => t.name === selectedTheater.name);
-            if (match) {
-              setSelectedTheater(match);
-              loadMoviesForTheater(match);
-            }
-          });
-        }
-      }, []); // eslint-disable-line — intentionally runs once on mount only
-
       // ── Persist settings + plan to localStorage ──────────────────────────
       React.useEffect(() => {
         toStorage('th_plan', plan);
-        toStorage('th_savedDate', new Date().toDateString());
         toStorage('th_buffer', buffer);
         toStorage('th_skipCredits', skipCredits);
         toStorage('th_theme', theme);
@@ -1752,7 +1639,7 @@
         toStorage('th_theaterQuery', theaterQuery);
         toStorage('th_excludedIds', excludedIds);
         toStorage('th_lockEntries', lockEntries);
-        toStorage('th_selectedDateStr', dateOptions[dateIdx]?.dateStr || new Date().toDateString());
+        toStorage('th_selectedDateStr', dateOptions[dateIdx].dateStr);
         toStorage('th_theaterRadius', theaterRadius);
         toStorage('th_planMode', planMode);
       }, [plan, buffer, preshowOffset, skipCredits, theme, chain, selectedTheater, theaterQuery, excludedIds, lockEntries, dateIdx, theaterRadius, planMode]);
@@ -1878,7 +1765,7 @@
                   ? <>{selectedTheater.name} &nbsp;·&nbsp; {selectedTheater.dist} mi</>
                   : <>No theater selected</>
                 }
-                {!usingLiveData && <>&nbsp;·&nbsp; <span style={{ color: "#f7971e88" }}>Demo Mode</span></>}
+                {!PROXY_URL && <>&nbsp;·&nbsp; <span style={{ color: "#f7971e88" }}>Demo Mode</span></>}
                 {isLoadingMeta && <>&nbsp;·&nbsp; <span style={{ color: "#3498db88" }}>Loading details…</span></>}
               </div>
             </div>
@@ -1907,7 +1794,7 @@
           {/* DATE PICKER */}
           <div style={{ display: "flex", gap: "8px", marginBottom: "16px", flexWrap: "wrap" }}>
             {dateOptions.map((d, i) => (
-              <button key={i} onClick={() => { if (i === dateIdx) return; offerUndo(plan); setDateIdx(i); setPlan([]); setExpandedId(null); setQuickSuggestions([]); setLockJustPicks([]); setLockFillGaps([]); setQuickPreset(null); setNoComboMsg(""); setNoComboIsGeneral(false); }}
+              <button key={i} onClick={() => { if (i === dateIdx) return; offerUndo(plan); changeDate(i); setPlan([]); setExpandedId(null); setQuickSuggestions([]); setLockJustPicks([]); setLockFillGaps([]); setQuickPreset(null); setNoComboMsg(""); setNoComboIsGeneral(false); }}
                 style={{ padding: "7px 16px", borderRadius: "20px", border: `1px solid ${dateIdx === i ? "#f7971e" : T.inputBorder}`, background: dateIdx === i ? "#f7971e22" : T.input, color: dateIdx === i ? "#f7971e" : T.sub, cursor: "pointer", fontSize: "0.82rem", fontWeight: dateIdx === i ? 700 : 400, transition: "all 0.15s" }}>
                 {d.label}
               </button>
@@ -1993,7 +1880,7 @@
                     ⚠️ {dataError === "no_theaters" ? "No theaters found for this zip — try a different area or wider radius." : "Couldn't load showtimes right now. Check your connection and try again."}
                   </div>
                 ) : filteredTheaters.length > 0 ? (
-                  <div ref={ftueTheaterListRef} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <div ref={ftueTheaterListRef} style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "60vh", overflowY: "auto" }}>
                     <div style={{ fontSize: "0.68rem", color: T.faint, marginBottom: "2px" }}>
                       {usingLiveData
                         ? `Live Fandango data · ${filteredTheaters.length} theater${filteredTheaters.length !== 1 ? "s" : ""} within ${theaterRadius} mi`
@@ -2019,7 +1906,7 @@
                   </div>
                 ) : (
                   <div style={{ fontSize: "0.82rem", color: T.muted, textAlign: "center", padding: "16px" }}>
-                    No theaters within {theaterRadius} miles — try a wider radius
+                    {theaters.length > 0 ? `No theaters within ${theaterRadius} miles — try a wider radius` : "Enter your zip code to see theaters near you"}
                   </div>
                 )}
 
@@ -2386,8 +2273,8 @@
           ) : plan.length > 0 ? (
             /* plan exists but movies not loaded yet — brief state on refresh before restoration effect fires */
             <div style={{ background: T.card, border: "1px solid #f7971e22", borderRadius: "14px", padding: "26px", marginBottom: "20px", textAlign: "center" }}>
-              <div style={{ fontSize: "1.4rem", marginBottom: "8px" }}>⏳</div>
-              <div style={{ fontSize: "0.88rem", color: T.sub }}>Restoring your plan…</div>
+              <div style={{ fontSize: "1.4rem", marginBottom: "8px" }}>{dataError ? "⚠️" : "⏳"}</div>
+              <div style={{ fontSize: "0.88rem", color: T.sub }}>{dataError ? "Your plan is saved, but showtimes couldn't load. Reload to try again." : "Restoring your plan…"}</div>
             </div>
           ) : (
             <div style={{ background: T.card, border: `1px dashed ${T.dashed}`, borderRadius: "14px", padding: "26px", marginBottom: "20px", textAlign: "center" }}>
@@ -2433,11 +2320,14 @@
               {" "}<a href="https://workers.cloudflare.com" target="_blank" rel="noopener noreferrer" style={{ color: "#f39c12" }}>Open Worker settings</a> → Variables → add secret <code style={{ background: "#e67e2222", padding: "1px 5px", borderRadius: "4px" }}>TMDB_API_KEY</code> → redeploy.
             </div>
           )}
+          {isLoadingData && movies.length === 0 && plan.length === 0 && (
+            <div role="status" style={{ textAlign: "center", padding: "36px", color: T.muted, fontSize: "0.88rem" }}>⏳ Loading showtimes…</div>
+          )}
           {!isLoadingData && movies.length === 0 && (
             <div style={{ background: T.card, border: `1px dashed ${T.dashed}`, borderRadius: "14px", padding: "36px", marginBottom: "20px", textAlign: "center" }}>
               <div style={{ fontSize: "2rem", marginBottom: "10px" }}>🎭</div>
               <div style={{ fontSize: "0.95rem", color: T.sub, marginBottom: "6px" }}>
-                {selectedTheater ? "No showtimes found for this theater today." : "No theater selected yet."}
+                {selectedTheater ? "No showtimes found for this theater on this date." : "No theater selected yet."}
               </div>
               <div style={{ fontSize: "0.8rem", color: T.muted }}>
                 {selectedTheater ? "Try a different date, or check back later." : "Search for a theater above to get started."}
@@ -2489,7 +2379,7 @@
                           {isExcluded && isMobile ? <><span>↩</span><span style={{ fontSize: "0.6rem" }}>Re-include</span></> : (isExcluded ? "↩" : "✕")}
                         </button>
                       </div>
-                      <div style={{ color: T.muted, fontSize: "0.74rem", marginTop: "2px" }}>{movie.genre} · {movie.rating} · {toDuration(movie.runtime)}</div>
+                      <div style={{ color: T.muted, fontSize: "0.74rem", marginTop: "2px" }}>{movie.genre} · {movie.rating} · {movie.runtimeEst ? `~${toDuration(movie.runtime)} (runtime not listed)` : toDuration(movie.runtime)}</div>
                     </div>
                   </div>
 
@@ -2606,8 +2496,8 @@
           </div>
 
           <div style={{ textAlign: "center", marginTop: "40px", paddingBottom: "24px", color: T.faint, fontSize: "0.72rem" }}>
-            {usingLiveData
-              ? <>Live data via Fandango &nbsp;·&nbsp; Movie details via TMDB &nbsp;·&nbsp; Preshow times are estimates</>
+            {PROXY_URL
+              ? <>Live data via Fandango &nbsp;·&nbsp; Preshow times are estimates<br />This product uses the TMDB API but is not endorsed or certified by TMDB.</>
               : <>Demo mode — showtimes are illustrative · Enter a zip code to search real theaters</>}
           </div>
 
