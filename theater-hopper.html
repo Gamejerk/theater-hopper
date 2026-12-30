@@ -615,10 +615,11 @@ function planHTML() {
   }).join('') + `</ol><div class="acts"><button class="main" data-a="share">Share</button>${navigator.share ? '<button data-a="link">Copy link</button>' : ''}<button data-a="copy">Copy as text</button><button class="text" data-a="clear">Clear</button></div>
   <p class="soft small">Start and end times are estimates. Arrive by the ticket time to be safe.</p>`;
 }
+const allSame = f => f.shows.every(s => s.l === f.shows[0].l) ? f.shows[0].l : ''; // said once under the title
 const PARTS = {
   head(f) {
     const skip = S.skip.includes(f.id), must = S.must.includes(f.id);
-    return `${f.img ? `<img src="${esc(f.img)}" alt="" loading="lazy" width="54" height="81">` : '<div class="noimg"></div>'}<div><h3><button class="name" data-a="info" data-id="${f.id}" aria-expanded="${open === f.id}">${esc(f.t)}</button></h3><p class="soft">${esc([f.g, f.r, (f.est ? 'length not listed, about ' : '') + span(f.rt)].filter(Boolean).join(', '))}</p></div>` +
+    return `${f.img ? `<img src="${esc(f.img)}" alt="" loading="lazy" width="54" height="81">` : '<div class="noimg"></div>'}<div><h3><button class="name" data-a="info" data-id="${f.id}" aria-expanded="${open === f.id}">${esc(f.t)}</button></h3><p class="soft">${esc([f.g, f.r, (f.est ? 'length not listed, about ' : '') + span(f.rt), allSame(f)].filter(Boolean).join(', '))}</p></div>` +
       (skip ? `<button class="mark" data-a="skip" data-id="${f.id}">Bring back</button>` : `<button class="mark" data-a="must" data-id="${f.id}" aria-pressed="${must}">Must see</button>`);
   },
   more(f) {
@@ -631,7 +632,7 @@ const PARTS = {
     return live.map(s => {
       const on = S.plan.some(p => same(p, s)), no = !on && !s.sold && check(F, S.plan, s, S.buffer, S.leave).clash.length > 0;
       const tag = s.sold ? 'Sold out' : on ? 'In your day' : no ? 'Clashes' : S.day === dayAt(0) && s.t <= now() ? 'Ads on now' : s.f || 'Standard';
-      return `<button class="t ${on ? 'on' : no ? 'no' : ''}" data-a="time" data-id="${f.id}" data-i="${all.indexOf(s)}" aria-pressed="${on}" ${s.sold && !on ? 'disabled' : ''}>${clock(s.t)}<small>${esc(tag)}</small>${s.l ? `<small>${esc(s.l)}</small>` : ''}</button>`;
+      return `<button class="t ${on ? 'on' : no ? 'no' : ''}" data-a="time" data-id="${f.id}" data-i="${all.indexOf(s)}" aria-pressed="${on}" ${s.sold && !on ? 'disabled' : ''}>${clock(s.t)}<small>${esc(tag)}</small>${s.l && !allSame(f) ? `<small>${esc(s.l)}</small>` : ''}</button>`;
     }).join('') + (live.length < all.length ? `<p class="soft small">${count(all.length - live.length, 'earlier showing')} already started</p>` : '');
   },
 };
