@@ -18,8 +18,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
 <style>
-:root{color-scheme:light dark;--bg:#fff;--ink:#241016;--soft:#6a525a;--line:#e4d6da;--panel:#fbf3f4;--red:#a3112e;--act:#a3112e;--on:#fff;--warn:#8a4b00;--top:env(safe-area-inset-top,0px);--bot:env(safe-area-inset-bottom,0px)}
-@media(prefers-color-scheme:dark){:root{--bg:#170b10;--ink:#fbeef0;--soft:#c5a9b1;--line:#432631;--panel:#241219;--act:#ff8297;--on:#2a0710;--warn:#ffc46b}}
+:root{color-scheme:light dark;--bg:#fff;--ink:#241016;--soft:#6a525a;--line:#e4d6da;--panel:#fbf3f4;--red:#a3112e;--act:#a3112e;--on:#fff;--warn:#8a4b00;--yes:#17693a;--yesbg:#e6f5eb;--no:#b8151b;--nobg:#fdeaea;--fill:#fff;--top:env(safe-area-inset-top,0px);--bot:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root{--bg:#170b10;--ink:#fbeef0;--soft:#c5a9b1;--line:#432631;--panel:#241219;--act:#ff8297;--on:#2a0710;--warn:#ffc46b;--yes:#6fdc96;--yesbg:#12301e;--no:#ff8f8a;--nobg:#3d1518;--fill:#170b10}}
 *{box-sizing:border-box;min-width:0}
 html:has(dialog[open]){overflow:hidden}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif;overflow-x:clip}
@@ -54,8 +54,15 @@ body:not(.new) .hello{display:none}
 .film h3{font-size:20px}.film .soft{font-size:15px}
 .name{border:0;background:none;padding:0;min-height:0;text-align:left;display:block;width:100%}
 .marks{display:grid;gap:8px;flex:none}
+.mark.yes{color:var(--yes);background:var(--yesbg);border-color:var(--yes);font-weight:600}
+.mark.no{color:var(--no);background:var(--nobg);border-color:var(--no);font-weight:600}
+.mark.yes[aria-pressed=true]{color:var(--fill);background:var(--yes)}
+.film.must,.film.skip{margin:8px -10px;padding-inline:10px;border:2px solid var(--yes);border-radius:14px;background:var(--yesbg)}
+.film.skip{border-color:var(--no);background:var(--nobg)}
+.tag{display:inline-block;margin-bottom:5px;padding:2px 9px;border-radius:6px;background:var(--yes);color:var(--fill);font-size:14px;font-weight:600}
+.skip .tag{background:var(--no)}
 .mark{padding:8px 12px;font-size:15px;flex:none;white-space:nowrap}
-[aria-pressed=true]:is(.mark,.opts *){background:var(--act);color:var(--on);border-color:transparent;font-weight:600}
+.opts [aria-pressed=true]{background:var(--act);color:var(--on);border-color:transparent;font-weight:600}
 .more:not(:empty){padding-block:12px 4px;max-width:65ch;font-size:15px}.more p+p{margin-top:6px}
 .times{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.times p{width:100%}
 .t{padding:6px 12px;font-weight:600;line-height:1.15;text-align:center;border-color:var(--soft)}
@@ -622,8 +629,8 @@ const allSame = f => f.shows.every(s => s.l === f.shows[0].l) ? f.shows[0].l : '
 const PARTS = {
   head(f) {
     const skip = S.skip.includes(f.id), must = S.must.includes(f.id);
-    return `${f.img ? `<img src="${esc(f.img)}" alt="" loading="lazy" width="54" height="81">` : '<div class="noimg"></div>'}<div><h3><button class="name" data-a="info" data-id="${f.id}" aria-expanded="${open === f.id}">${esc(f.t)}</button></h3><p class="soft">${esc([f.g, f.r, (f.est ? 'length not listed, about ' : '') + span(f.rt), allSame(f)].filter(Boolean).join(', '))}</p></div>` +
-      (skip ? `<button class="mark" data-a="skip" data-id="${f.id}">Bring back</button>` : `<div class="marks"><button class="mark" data-a="must" data-id="${f.id}" aria-pressed="${must}">Must see</button><button class="mark" data-a="skip" data-id="${f.id}" aria-label="Skip ${esc(f.t)}">Skip</button></div>`);
+    return `${f.img ? `<img src="${esc(f.img)}" alt="" loading="lazy" width="54" height="81">` : '<div class="noimg"></div>'}<div>${skip || must ? `<span class="tag">${skip ? '✕ Skipped' : '✓ Must see'}</span>` : ''}<h3><button class="name" data-a="info" data-id="${f.id}" aria-expanded="${open === f.id}">${esc(f.t)}</button></h3><p class="soft">${esc([f.g, f.r, (f.est ? 'length not listed, about ' : '') + span(f.rt), allSame(f)].filter(Boolean).join(', '))}</p></div>` +
+      (skip ? `<button class="mark" data-a="skip" data-id="${f.id}">Bring back</button>` : `<div class="marks"><button class="mark yes" data-a="must" data-id="${f.id}" aria-pressed="${must}">${must ? '✓ ' : ''}Must see</button><button class="mark no" data-a="skip" data-id="${f.id}" aria-label="Skip ${esc(f.t)}">Skip</button></div>`);
   },
   more(f) {
     if (open !== f.id) return '';
@@ -646,7 +653,7 @@ function drawFilms() {
     box.ids = ids;
     box.innerHTML = list.map(f => `<section class="film" data-film="${f.id}"><div class="top"></div><div class="more"></div><div class="times"></div></section>`).join('');
   }
-  list.forEach((f, i) => { const el = box.children[i]; el.classList.toggle('skip', S.skip.includes(f.id)); ['head', 'more', 'times'].forEach((p, j) => put(el.children[j], PARTS[p](f))); });
+  list.forEach((f, i) => { const el = box.children[i]; el.classList.toggle('skip', S.skip.includes(f.id)); el.classList.toggle('must', S.must.includes(f.id)); ['head', 'more', 'times'].forEach((p, j) => put(el.children[j], PARTS[p](f))); });
   const gone = films.length - rest.length;
   put($('status'), state === 'loading' ? '<p class="empty">Loading showtimes…</p>'
     : state === 'error' ? '<div class="empty"><p>Showtimes couldn’t load. Your plan is safe.</p><button class="main" data-a="retry">Try again</button></div>'
