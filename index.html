@@ -648,12 +648,12 @@ const PARTS = {
 };
 function drawFilms() {
   const box = $('films'), rest = films.map(f => F[f.id]).filter(f => f.shows.some(s => !over(s) || S.plan.some(p => same(p, s))));
-  const list = [...rest].sort((a, b) => S.skip.includes(a.id) - S.skip.includes(b.id)), ids = `${loaded}|${list.map(f => f.id)}`;
+  const ids = `${loaded}|${rest.map(f => f.id)}`;
   if (box.ids !== ids) { // rebuild the shells only when the list itself changes, so taps never make posters flicker
     box.ids = ids;
-    box.innerHTML = list.map(f => `<section class="film" data-film="${f.id}"><div class="top"></div><div class="more"></div><div class="times"></div></section>`).join('');
+    box.innerHTML = rest.map(f => `<section class="film" data-film="${f.id}"><div class="top"></div><div class="more"></div><div class="times"></div></section>`).join('');
   }
-  list.forEach((f, i) => { const el = box.children[i]; el.classList.toggle('skip', S.skip.includes(f.id)); el.classList.toggle('must', S.must.includes(f.id)); ['head', 'more', 'times'].forEach((p, j) => put(el.children[j], PARTS[p](f))); });
+  rest.forEach((f, i) => { const el = box.children[i]; el.classList.toggle('skip', S.skip.includes(f.id)); el.classList.toggle('must', S.must.includes(f.id)); ['head', 'more', 'times'].forEach((p, j) => put(el.children[j], PARTS[p](f))); });
   const gone = films.length - rest.length;
   put($('status'), state === 'loading' ? '<p class="empty">Loading showtimes…</p>'
     : state === 'error' ? '<div class="empty"><p>Showtimes couldn’t load. Your plan is safe.</p><button class="main" data-a="retry">Try again</button></div>'
