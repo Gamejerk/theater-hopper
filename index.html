@@ -82,6 +82,11 @@ aside{display:none}
 .stop h3{font-size:18px}.stop p{font-size:14px;color:var(--soft)}.stop p.alert{color:var(--warn);padding-top:6px}
 .stop a{display:inline-block;padding-block:10px 4px;font-weight:600;font-size:15px}
 .stop button{padding:6px 10px;font-size:14px}
+.stop.done{opacity:.6}
+.live{background:var(--red);color:#fff;border-radius:12px;padding:14px 16px;margin-bottom:14px}.live b{font-size:20px;line-height:1.2}
+.one{display:-webkit-box!important;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-top:16px}.limits label{font-weight:600}
+select{display:block;width:100%;margin-top:6px;font:inherit;color:inherit;min-height:48px;padding:8px 10px;border-radius:10px;border:1px solid var(--soft);background:var(--bg)}
 .gap{padding:8px 12px 8px 24px;font-size:14px;color:var(--soft);margin-left:28px;border-left:2px solid var(--line)}
 .gap.bad{color:var(--warn);border-color:var(--warn);font-weight:600}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin-block:14px}
@@ -424,10 +429,12 @@ function readShare(hash) {
   return { plan, theater: q.get('t') || '', zip, day, radius: Math.min(50, Number(q.get('r')) || 10) };
 }
 const versionOf = s => `${s.f}|${s.l}`;
-const writeShare = (plan, theater, zip, radius, day) => '#' + new URLSearchParams({ plan: plan.map(s => `${s.id}:${s.t}:${versionOf(s).replace(/,/g, ';')}`).join(','), t: theater, z: zip, r: radius, d: day });
+const PLAIN = '|';
+// Kept short and readable: the version is only written when it is not the plain one
+const writeShare = (plan, theater, zip, radius, day) => `#plan=${plan.map(s => `${s.id}:${s.t}${versionOf(s) === PLAIN ? '' : ':' + encodeURIComponent(versionOf(s).replace(/,/g, ';'))}`).join(',')}&t=${encodeURIComponent(theater)}&z=${zip}&r=${radius}&d=${day}`;
 // Shared or older saved showings -> the real ones in this listing, or null if any is gone
 function matchPlan(plan, films) {
-  const out = plan.map(p => { const at = films.find(f => f.id === p.id)?.shows.filter(s => s.t === p.t) || []; return at.find(s => versionOf(s).replace(/,/g, ';') === p.v) || at[0]; });
+  const out = plan.map(p => { const at = films.find(f => f.id === p.id)?.shows.filter(s => s.t === p.t) || []; return at.find(s => versionOf(s).replace(/,/g, ';') === (p.v ?? PLAIN)) || at[0]; });
   return out.length && out.every(Boolean) ? out : null;
 }
 </script>
@@ -450,8 +457,9 @@ function check(films, plan, show, buffer, leave) {
   return { clash, tight };
 }
 // shows: sorted by time. must: film ids to include. fixed: planned showings that cannot move.
+// meal: { from, to, len, ads } asks for len free minutes inside that window: before the first film, between two, or after the last.
 // size: how many films, or 0 for as many as fit. order: 'wait' | 'short' | 'early'. Returns up to 3 days with different films.
-function findDays({ films, shows, buffer, leave, must = [], fixed = [], size = 0, order = 'wait' }) {
+function findDays({ films, shows, buffer, leave, must = [], fixed = [], size = 0, order = 'wait', meal = null }) {
   const need = new Set([...must, ...fixed.map(f => f.id)]), times = new Map(fixed.map(f => [f.id, [f]]));
   for (const s of shows) {
     if (fixed.some(f => f.id === s.id)) continue;
@@ -465,6 +473,8 @@ function findDays({ films, shows, buffer, leave, must = [], fixed = [], size = 0
   const score = { wait: d => d.wait, short: d => d.span, early: d => d.end }[order];
   const rank = (a, b) => score(a) - score(b) || a.wait - b.wait || a.span - b.span || a.end - b.end;
   let best = [], most = 0;
+  // Film ends here are ticket time plus length, without ads, so the window moves back by the ads
+  const eatBy = end => Math.max(end, meal.from - meal.ads) + meal.len, canEat = end => eatBy(end) <= meal.to - meal.ads;
   const keep = (end, wait) => {
     if (cur.length < 2 || (size ? cur.length !== size : cur.length < most)) return;
     if (!size && cur.length > most) { most = cur.length; best = []; }
@@ -473,8 +483,8 @@ function findDays({ films, shows, buffer, leave, must = [], fixed = [], size = 0
     if (same < 0) best.push(item); else if (rank(item, best[same]) < 0) best[same] = item;
     best = best.sort(rank).slice(0, 3);
   };
-  (function go(end, wait, left) {
-    if (!left) keep(end, wait);
+  (function go(end, wait, left, fed) {
+    if (!left && cur.length && (fed || canEat(end))) keep(end, wait);
     if (cur.length >= target || cur.length + left > target) return;
     if (cur.length) {
       // Most films that could still be reached from here, and whether the day is already worse than the third best
@@ -486,16 +496,18 @@ function findDays({ films, shows, buffer, leave, must = [], fixed = [], size = 0
       if (used.has(id)) continue;
       // The earliest showing that fits is never worse than a later one, except for the first film of the day
       const next = cur.length ? posts.find(s => s.t >= end + buffer) : null;
-      const opts = cur.length ? (next ? [next] : []) : posts;
+      let opts = cur.length ? (next ? [next] : []) : posts;
+      // Until there has been a meal, also try waiting just long enough for one
+      if (next && !fed && canEat(end)) opts = [...new Set([next, posts.find(s => s.t >= Math.max(end + buffer, eatBy(end)))])].filter(Boolean);
       used.add(id);
       for (const s of opts) {
         cur.push(s);
-        go(s.t + lenOf(films, id, leave), cur.length > 1 ? wait + s.t - end : 0, left - (need.has(id) ? 1 : 0));
+        go(s.t + lenOf(films, id, leave), cur.length > 1 ? wait + s.t - end : 0, left - (need.has(id) ? 1 : 0), fed || (cur.length > 1 ? canEat(end) && s.t >= eatBy(end) : s.t >= meal.from + meal.len));
         cur.pop();
       }
       used.delete(id);
     }
-  })(0, 0, need.size);
+  })(0, 0, need.size, !meal);
   return best;
 }
 </script>
@@ -517,7 +529,7 @@ const dayName = iso => iso === dayAt(0) ? 'Today' : iso === dayAt(1) ? 'Tomorrow
 const now = () => { const d = new Date(), h = d.getHours(); return (h < ROLLOVER ? h + 24 : h) * 60 + d.getMinutes(); };
 
 // ── State. S is saved; the rest is rebuilt from Fandango ──
-const BLANK = { zip: '', radius: 10, theater: null, day: dayAt(0), plan: [], must: [], skip: [], buffer: 10, leave: true, ads: {}, size: 3, order: 'wait', keep: true, films: {} };
+const BLANK = { zip: '', radius: 10, theater: null, day: dayAt(0), plan: [], must: [], skip: [], buffer: 10, leave: true, ads: {}, size: 3, order: 'wait', keep: true, from: 0, until: 0, meal: '', films: {} };
 function restore() {
   const s = stored('th_v2', null);
   if (s) return { ...BLANK, ...s };
@@ -535,6 +547,7 @@ const save = () => { S.films = Object.fromEntries(S.plan.filter(p => F[p.id]).ma
 const adsKnown = t => S.ads[t?.id] ?? CHAIN_DATA[t?.chain]?.offset;
 const ads = (t = S.theater) => adsKnown(t) ?? DEFAULT_ADS;
 const ends = s => s.t + ads() + lenOf(F, s.id, S.leave);
+const wide = () => matchMedia('(min-width:900px)').matches;
 const same = (a, b) => a.id === b.id && a.t === b.t && versionOf(a) === versionOf(b);
 const kind = s => [s.f, s.l].filter(Boolean).join(', ');
 // You can still walk in during the ads
@@ -576,7 +589,11 @@ function adopt() {
   delete S.old;
   if (!share) return;
   const plan = matchPlan(share.plan, films), back = share.back; share = null;
-  if (plan) { S.plan = plan.sort(byTime); say('Opened the shared day', back); } else say('Those showtimes have changed, so the shared day could not be opened', back);
+  if (plan) {
+    S.plan = plan.sort(byTime);
+    if (!wide()) show('plan'); // on a phone the day is otherwise hidden behind the bottom bar
+    say('Opened the shared day', back);
+  } else say('Those showtimes have changed, so the shared day could not be opened', back);
 }
 
 // ── Film details from TMDB, kept for a day ──
@@ -615,17 +632,32 @@ function change(next, msg) { const old = { ...S }; save(); S = { ...S, ...next }
 // ── Views ──
 const put = (el, html) => { if (el.html !== html) { el.innerHTML = html; el.html = html; } };
 const breakText = (g, i) => g < 0 ? `Overlaps by ${span(-g)}` : `${span(g)} break${g < S.buffer ? `, less than your ${S.buffer}` : g < ads() ? '. You’ll walk in during the trailers' : ''}`;
+// What to do right now, on the day itself. Null on any other day.
+function nowNext() {
+  if (S.day !== dayAt(0) || !S.plan.length) return null;
+  const n = now(), i = S.plan.findLastIndex(s => s.t <= n), cur = S.plan[i], next = S.plan[i + 1], title = s => F[s.id].t, left = t => span(Math.max(1, t - n));
+  const then = next && `Next is ${title(next)}, ticket time ${clock(next.t)}. ${breakText(gapsOf(F, S.plan, S.leave)[i])}.`;
+  if (cur && n < ends(cur)) return { i, on: true, head: n < cur.t + ads() ? `Trailers for ${title(cur)}` : `Now: ${title(cur)}`, short: `Ends about ${clock(ends(cur))}`, text: `${n < cur.t + ads() ? `Movie starts in about ${left(cur.t + ads())}` : `Ends in about ${left(ends(cur))}`}, at ${clock(n < cur.t + ads() ? cur.t + ads() : ends(cur))}. ${then || 'This is your last movie today.'}` };
+  if (!next) return { i, head: 'That’s your day done', short: 'All movies finished', text: `You saw ${count(S.plan.length, 'movie')}.` };
+  return { i, head: `Next: ${title(next)}`, short: `Be there by ${clock(next.t)}`, text: `Be there by ${clock(next.t)}, in ${left(next.t)}. The movie starts about ${clock(next.t + ads())}.` };
+}
 function planHTML() {
   if (!S.plan.length) return `<div class="empty"><p>Tap a showtime to add it, or let us build the whole day.</p><button class="main" data-a="auto">Plan my day</button></div>`;
-  const g = gapsOf(F, S.plan, S.leave), last = S.plan.at(-1), all = films.flatMap(f => f.shows);
-  return `<p class="sum"><b>${esc(S.theater.name)}, ${esc(dayName(S.day))}</b><br>${count(S.plan.length, 'movie')}, ${clock(S.plan[0].t)} to about ${clock(ends(last))}</p><ol class="stops">` +
+  const g = gapsOf(F, S.plan, S.leave), last = S.plan.at(-1), all = films.flatMap(f => f.shows), live = nowNext();
+  return `${live ? `<div class="live"><b>${esc(live.head)}</b><p>${esc(live.text)}</p></div>` : ''}<p class="sum"><b>${esc(S.theater.name)}, ${esc(dayName(S.day))}</b><br>${count(S.plan.length, 'movie')}, ${clock(S.plan[0].t)} to about ${clock(ends(last))}</p><ol class="stops">` +
   S.plan.map((s, i) => {
     const f = F[s.id], gone = state === 'ready' && films.length && !all.some(x => same(x, s)), sold = all.some(x => same(x, s) && x.sold);
-    return `<li>${i ? `<p class="gap ${g[i - 1] < S.buffer ? 'bad' : ''}">${breakText(g[i - 1])}</p>` : ''}<div class="stop"><div class="when">${clock(s.t)}<small>ticket time</small></div><div><h3>${esc(f.t)}</h3><p>Movie starts about ${clock(s.t + ads())}, ends about ${clock(ends(s))}</p>${kind(s) ? `<p>${esc(kind(s))}</p>` : ''}${f.pc && S.leave ? '<p><b>Has a scene during or after the credits</b></p>' : ''}${gone ? '<p class="alert">No longer listed at this time</p>' : sold ? '<p class="alert">Sold out</p>' : s.u ? `<a href="${esc(s.u)}" target="_blank" rel="noopener">Get tickets</a>` : ''}</div><button data-a="drop" data-i="${i}" aria-label="Remove ${esc(f.t)}">Remove</button></div></li>`;
+    return `<li>${i ? `<p class="gap ${g[i - 1] < S.buffer ? 'bad' : ''}">${breakText(g[i - 1])}</p>` : ''}<div class="stop ${live && (i < live.i || (i === live.i && !live.on)) ? 'done' : ''}"><div class="when">${clock(s.t)}<small>ticket time</small></div><div><h3>${esc(f.t)}</h3><p>Movie starts about ${clock(s.t + ads())}, ends about ${clock(ends(s))}</p>${kind(s) ? `<p>${esc(kind(s))}</p>` : ''}${f.pc && S.leave ? '<p><b>Has a scene during or after the credits</b></p>' : ''}${gone ? '<p class="alert">No longer listed at this time</p>' : sold ? '<p class="alert">Sold out</p>' : s.u && !over(s) ? `<a href="${esc(s.u)}" target="_blank" rel="noopener">Get tickets</a>` : ''}</div><button data-a="drop" data-i="${i}" aria-label="Remove ${esc(f.t)}">Remove</button></div></li>`;
   }).join('') + `</ol><div class="acts"><button class="main" data-a="share">Share</button>${navigator.share ? '<button data-a="link">Copy link</button>' : ''}<button data-a="copy">Copy as text</button><button class="text" data-a="clear">Clear</button></div>
   <p class="soft small">Start and end times are estimates. Arrive by the ticket time to be safe.</p>`;
 }
 const allSame = f => f.shows.every(s => s.l === f.shows[0].l) ? f.shows[0].l : ''; // said once under the title
+const MEALS = { lunch: ['Lunch', 660, 900], dinner: ['Dinner', 990, 1230] };
+const mealWish = () => { const [k, len] = S.meal.split('-'); return MEALS[k] ? { name: MEALS[k][0], from: MEALS[k][1], to: MEALS[k][2], len: +len, ads: ads() } : null; };
+function mealText(plan, m) {
+  for (let i = 1; i < plan.length; i++) { const a = ends(plan[i - 1]), b = plan[i].t + ads(); if (Math.min(b, m.to) - Math.max(a, m.from) >= m.len) return `${m.name} break ${clock(a)} to ${clock(b)}`; }
+  return plan[0].t >= m.from + m.len ? `${m.name} before your first movie` : `${m.name} after your last movie`;
+}
 const PARTS = {
   head(f) {
     const skip = S.skip.includes(f.id), must = S.must.includes(f.id);
@@ -675,6 +707,8 @@ const btns = (a, list, cur) => `<div class="opts">${list.map(([v, l]) => `<butto
 const placeHTML = () => `<form id="zipForm" class="zip"><label for="zip">Zip code</label><div><input id="zip" inputmode="numeric" autocomplete="postal-code" maxlength="5" value="${esc(find.zip)}"><button type="button" data-a="locate">Use my location</button></div><p id="zipMsg" class="alert" role="alert"></p></form><p class="q">Within</p><div id="miles"></div><div id="found" aria-live="polite"></div>`;
 function drawFound() { if ($('found')) { put($('miles'), btns('miles', [5, 10, 15, 25, 50].map(r => [r, `${r} mi`]), find.radius)); put($('found'), foundHTML()); } }
 const fill = (title, html) => { $('dt').textContent = title; put($('db'), html); };
+const pickOne = (id, label, list, cur) => `<label>${label}<select id="${id}">${list.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+const half = (a, b) => Array.from({ length: (b - a) / 30 + 1 }, (_, i) => [a + i * 30, clock(a + i * 30)]);
 const step = (a, val, by, less, more) => `<div class="step"><button data-a="${a}" data-v="-${by}" aria-label="${less}">−</button><b>${val} min</b><button data-a="${a}" data-v="${by}" aria-label="${more}">+</button></div>`;
 const VIEWS = {
   plan() { fill('Your day', planHTML()); },
@@ -683,13 +717,15 @@ const VIEWS = {
   auto() {
     const here = id => films.some(f => f.id === id), must = S.must.filter(here), fixed = S.keep ? S.plan : [];
     const names = [...new Set([...must, ...fixed.map(p => p.id)])];
-    days = state === 'ready' ? findDays({ films: F, shows: usable().filter(s => !S.skip.includes(s.id)), buffer: S.buffer, leave: S.leave, must, fixed, size: S.size, order: S.order }) : [];
+    const meal = mealWish(), fits = s => !S.skip.includes(s.id) && s.t >= S.from && (!S.until || ends(s) <= S.until);
+    days = state === 'ready' ? findDays({ films: F, meal, shows: usable().filter(fits), buffer: S.buffer, leave: S.leave, must, fixed, size: S.size, order: S.order }) : [];
     fill('Plan my day', `<p class="q first">How many movies?</p>${btns('size', [[2, '2'], [3, '3'], [4, '4'], [5, '5'], [0, 'As many as fit']], S.size)}
       <p class="q">What matters most?</p>${btns('order', [['wait', 'Least waiting'], ['short', 'Shortest day'], ['early', 'Home earliest']], S.order)}
+      <div class="limits">${pickOne('from', 'Start after', [[0, 'Any time'], ...half(540, 1260)], S.from)}${pickOne('until', 'Finish by', [[0, 'Any time'], ...half(780, 1560)], S.until)}${pickOne('meal', 'Meal break', [['', 'None'], ...Object.entries(MEALS).flatMap(([k, [n]]) => [30, 45, 60, 90].map(l => [`${k}-${l}`, `${n}, ${span(l)}`]))], S.meal)}</div>
       ${S.plan.length ? `<p class="q">Movies already in your day</p>${btns('keep', [[true, 'Keep them'], [false, 'Start over']], S.keep)}` : ''}
       <p class="q">Always included</p><p>${names.length ? esc(names.map(id => F[id].t).join(', ')) : 'Nothing yet. Tap Must see on a movie to include it.'}</p>
       ${S.skip.some(here) ? `<p class="q">Skipped</p><p>${esc(S.skip.filter(here).map(id => F[id].t).join(', '))}</p>` : ''}
-      <p class="q">${days.length ? 'Choose the day you want' : state === 'loading' ? 'Loading showtimes…' : 'Nothing fits'}</p>${days.length ? days.map((o, i) => `<button class="day" data-a="use" data-i="${i}"><b>${count(o.plan.length, 'movie')}, ${clock(o.plan[0].t)} to about ${clock(o.end + ads())}</b>${o.plan.map(s => `<span><i>${clock(s.t)}</i><em>${esc(F[s.id].t)}${kind(s) ? ` <small>${esc(kind(s))}</small>` : ''}</em></span>`).join('')}<small>${span(o.wait)} of breaks in total</small><strong class="main">Use this day</strong></button>`).join('') : state === 'loading' ? '' : `<p>${S.size && names.length > S.size ? `You have ${names.length} movies to include. Choose at least that many.` : 'Try fewer movies, fewer must-sees, or a shorter break in Settings.'}</p>`}`);
+      <p class="q">${days.length ? 'Choose the day you want' : state === 'loading' ? 'Loading showtimes…' : 'Nothing fits'}</p>${days.length ? days.map((o, i) => `<button class="day" data-a="use" data-i="${i}"><b>${count(o.plan.length, 'movie')}, ${clock(o.plan[0].t)} to about ${clock(o.end + ads())}</b>${o.plan.map(s => `<span><i>${clock(s.t)}</i><em>${esc(F[s.id].t)}${kind(s) ? ` <small>${esc(kind(s))}</small>` : ''}</em></span>`).join('')}<small>${span(o.wait)} of breaks in total${meal ? `. ${mealText(o.plan, meal)}` : ''}</small><strong class="main">Use this day</strong></button>`).join('') : state === 'loading' ? '' : `<p>${S.size && names.length > S.size ? `You have ${names.length} movies to include. Choose at least that many.` : 'Try fewer movies or must-sees, different time limits, or a shorter meal.'}</p>`}`);
   },
   set() {
     const t = S.theater, usual = CHAIN_DATA[t?.chain]?.offset;
@@ -712,13 +748,14 @@ function draw() {
     $('welcome').innerHTML = ''; // the theater dialog uses the same form
     $('bPlace').textContent = S.theater.name; $('bDay').textContent = dayName(S.day);
     drawFilms(); put($('plan'), planHTML());
-    const n = S.plan.length, bad = gapsOf(F, S.plan, S.leave).some(g => g < S.buffer);
-    put($('barText'), n ? `<b>${count(n, 'movie')}</b>${bad ? 'A break is too short' : `${clock(S.plan[0].t)} to about ${clock(ends(S.plan.at(-1)))}`}` : '<b>No movies yet</b>Tap a showtime to start');
+    const n = S.plan.length, live = nowNext(), bad = gapsOf(F, S.plan, S.leave).some(g => g < S.buffer);
+    put($('barText'), live && !bad ? `<b class="one">${esc(live.head)}</b>${esc(live.short)}` : n ? `<b>${count(n, 'movie')}</b>${bad ? 'A break is too short' : `${clock(S.plan[0].t)} to about ${clock(ends(S.plan.at(-1)))}`}` : '<b>No movies yet</b>Tap a showtime to start');
     $('bPlan').textContent = n ? 'See my day' : 'Plan my day';
   } else if (!$('zip')) { $('welcome').innerHTML = placeHTML(); }
   if (view && $('dlg').open && view !== 'place') {
-    const a = document.activeElement?.dataset?.a && { ...document.activeElement.dataset };
+    const a = document.activeElement?.dataset?.a && { ...document.activeElement.dataset }, field = $('dlg').contains(document.activeElement) && document.activeElement.id;
     VIEWS[view]();
+    if (field) $(field)?.focus();
     if (a && !document.activeElement?.dataset?.a) [...$('db').querySelectorAll(`[data-a="${a.a}"]`)].find(b => b.dataset.v === a.v && b.dataset.i === a.i)?.focus();
   }
   drawFound();
@@ -774,7 +811,7 @@ const ACT = {
   auto() { show('auto'); }, bar() { show(S.plan.length ? 'plan' : 'auto'); }, show(d) { show(d.v); }, close, retry() { load(true); }, search, locate,
   undo() { const u = undo; $('toast').hidden = true; u?.(); },
   size(d) { change({ size: +d.v }); }, order(d) { change({ order: d.v }); }, keep(d) { change({ keep: d.v === 'true' }); },
-  use(d) { const had = S.plan.length; change({ plan: days[d.i].plan }, had ? 'Your day was replaced' : 'Your day is set'); if (matchMedia('(min-width:900px)').matches) close(); else show('plan'); },
+  use(d) { const had = S.plan.length; change({ plan: days[d.i].plan }, had ? 'Your day was replaced' : 'Your day is set'); if (wide()) close(); else show('plan'); },
   miles(d) { find.radius = +d.v; drawFound(); search(); },
   pick(d) {
     const { films: _, ...t } = find.list.find(x => x.id === d.v), moved = t.id !== S.theater?.id;
@@ -795,6 +832,7 @@ document.addEventListener('input', e => {
   find.zip = e.target.value = e.target.value.replace(/\D/g, ''); zipMsg('');
   if (find.zip.length === 5) search(); else { finding++; find.list = null; find.state = 'idle'; drawFound(); }
 });
+document.addEventListener('change', e => { const { id, value } = e.target; if (id === 'meal') change({ meal: value }); else if (id === 'from' || id === 'until') change({ [id]: +value }); });
 document.addEventListener('submit', e => { e.preventDefault(); if (find.zip.length === 5) search(); else zipMsg('Enter a 5-digit US zip code'); });
 $('dlg').addEventListener('close', () => { view = null; put($('db'), ''); document.body.append($('toast')); });
 $('dlg').addEventListener('click', e => { if (e.target === $('dlg')) close(); });

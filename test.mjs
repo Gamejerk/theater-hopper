@@ -33,6 +33,9 @@ const pair = [th.films[0].shows[1], th.films[1].shows[0]];
 const back = readShare(writeShare(pair, "A", "90210", 25, "2026-12-31"));
 assert.deepEqual(matchPlan(back.plan, th.films), pair); assert.deepEqual([back.theater, back.zip, back.radius, back.day], ["A", "90210", 25, "2026-12-31"]);
 assert.equal(matchPlan(readShare("#plan=1:1140&t=A&z=90210&r=10&d=2026-12-31").plan, th.films)[0], th.films[0].shows[0]);
+assert.equal(writeShare([{ id: 5, t: 700, f: "", l: "" }], "x", "91011", 10, "2026-12-31"), "#plan=5:700&t=x&z=91011&r=10&d=2026-12-31");
+const sent = readShare("#plan=246303%3A685%3A%7C%2C246251%3A800%3A%7C&t=aaqba&z=91011&r=10&d=2026-12-31"); // links sent by the first version of the redesign
+assert.deepEqual([sent.plan.map(p => [p.id, p.t, p.v]), sent.theater, sent.zip], [[[246303, 685, "|"], [246251, 800, "|"]], "aaqba", "91011"]);
 assert.equal(matchPlan([{ id: 1, t: 5 }], th.films), null); assert.equal(readShare("#plan=x"), null); assert.equal(readShare(""), null);
 
 // Rules: a film may go before the ones already picked
@@ -46,16 +49,19 @@ for (let round = 0; round < 80; round++) {
   const films = {}, shows = [], buffer = rnd(4) * 5;
   for (let id = 1; id <= 5; id++) { films[id] = { rt: 80 + rnd(80) }; for (let k = 0; k < 3; k++) shows.push({ id, t: 600 + rnd(160) * 5 }); }
   shows.sort((a, b) => a.t - b.t);
-  const must = round % 3 === 1 ? [1] : [], fixed = round % 3 === 2 ? [shows.find(s => s.id === 2)] : [], all = [];
+  const must = round % 3 === 1 ? [1] : [], fixed = round % 3 === 2 ? [shows.find(s => s.id === 2)] : [], every = [];
   (function go(c, end, wait) {
-    if (c.length > 1 && must.every(id => c.some(s => s.id === id)) && fixed.every(f => c.some(s => s.id === f.id && s.t === f.t))) all.push({ n: c.length, wait, short: end - c[0].t, early: end });
+    if (c.length > 1 && must.every(id => c.some(s => s.id === id)) && fixed.every(f => c.some(s => s.id === f.id && s.t === f.t))) every.push({ plan: c, n: c.length, wait, short: end - c[0].t, early: end });
     for (const s of shows) if (!c.some(x => x.id === s.id) && (!c.length || s.t >= end + buffer)) go([...c, s], s.t + films[s.id].rt - 8, c.length ? wait + s.t - end : 0);
   })([], 0, 0);
-  for (const size of [2, 3, 4, 0]) for (const order of ["wait", "short", "early"]) {
+  const M = { from: 660 + rnd(8) * 30, len: 30 + rnd(3) * 30, ads: rnd(3) * 10 }; M.to = M.from + 150;
+  const free = (a, b) => Math.min(b, M.to) - Math.max(a, M.from) >= M.len, end = s => s.t + M.ads + films[s.id].rt - 8;
+  const eats = p => free(0, p[0].t) || free(end(p.at(-1)), 9999) || p.slice(1).some((s, i) => free(end(p[i]), s.t + M.ads));
+  for (const meal of [null, M]) for (const all of [every.filter(a => !meal || eats(a.plan))]) for (const size of [2, 3, 4, 0]) for (const order of ["wait", "short", "early"]) {
     const n = size || Math.max(0, ...all.map(a => a.n)), want = Math.min(...all.filter(a => a.n === n).map(a => a[order]));
-    const got = findDays({ films, shows, buffer, leave: true, must, fixed, size, order });
+    const got = findDays({ films, shows, buffer, leave: true, must, fixed, size, order, meal });
     assert.equal(got[0]?.[{ wait: "wait", short: "span", early: "end" }[order]] ?? Infinity, want, `${order} ${size} round ${round}`);
-    for (const d of got) { assert.equal(d.plan.length, n); assert(gapsOf(films, d.plan, true).every(g => g >= buffer)); }
+    for (const d of got) { assert.equal(d.plan.length, n); assert(!meal || eats(d.plan)); assert(gapsOf(films, d.plan, true).every(g => g >= buffer)); }
   }
 }
 
