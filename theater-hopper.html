@@ -635,7 +635,8 @@ const breakText = (g, i) => g < 0 ? `Overlaps by ${span(-g)}` : `${span(g)} brea
 // What to do right now, on the day itself. Null on any other day.
 function nowNext() {
   if (S.day !== dayAt(0) || !S.plan.length) return null;
-  const n = now(), i = S.plan.findLastIndex(s => s.t <= n), cur = S.plan[i], next = S.plan[i + 1], title = s => F[s.id].t, left = t => span(Math.max(1, t - n));
+  const n = now(), at = S.plan.findLastIndex(s => s.t <= n), i = at > 0 && n < ends(S.plan[at - 1]) ? at - 1 : at; // the last film can outlast the next ticket time
+  const cur = S.plan[i], next = S.plan[i + 1], title = s => F[s.id].t, left = t => span(Math.max(1, t - n));
   const then = next && `Next is ${title(next)}, ticket time ${clock(next.t)}. ${breakText(gapsOf(F, S.plan, S.leave)[i])}.`;
   if (cur && n < ends(cur)) return { i, on: true, head: n < cur.t + ads() ? `Trailers for ${title(cur)}` : `Now: ${title(cur)}`, short: `Ends about ${clock(ends(cur))}`, text: `${n < cur.t + ads() ? `Movie starts in about ${left(cur.t + ads())}` : `Ends in about ${left(ends(cur))}`}, at ${clock(n < cur.t + ads() ? cur.t + ads() : ends(cur))}. ${then || 'This is your last movie today.'}` };
   if (!next) return { i, head: 'That’s your day done', short: 'All movies finished', text: `You saw ${count(S.plan.length, 'movie')}.` };
