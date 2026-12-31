@@ -49,10 +49,11 @@ body:not(.new) .hello{display:none}
 #status>*{margin-bottom:14px}
 .film{border-top:1px solid var(--line);padding-block:14px}
 .film.skip .times,.film.skip .more{display:none}.film.skip h3{color:var(--soft);text-decoration:line-through}.film.skip img,.film.skip .noimg{height:44px;opacity:.6}
-.top{display:flex;gap:12px;align-items:flex-start}.top>div:not(.noimg){flex:1}
+.top{display:flex;gap:12px;align-items:flex-start}.top>div:not(.noimg,.marks){flex:1}
 .top img,.noimg{width:54px;height:81px;object-fit:cover;border-radius:6px;background:var(--panel);flex:none}
 .film h3{font-size:20px}.film .soft{font-size:15px}
 .name{border:0;background:none;padding:0;min-height:0;text-align:left;display:block;width:100%}
+.marks{display:grid;gap:8px;flex:none}
 .mark{padding:8px 12px;font-size:15px;flex:none;white-space:nowrap}
 [aria-pressed=true]:is(.mark,.opts *){background:var(--act);color:var(--on);border-color:transparent;font-weight:600}
 .more:not(:empty){padding-block:12px 4px;max-width:65ch;font-size:15px}.more p+p{margin-top:6px}
@@ -622,12 +623,12 @@ const PARTS = {
   head(f) {
     const skip = S.skip.includes(f.id), must = S.must.includes(f.id);
     return `${f.img ? `<img src="${esc(f.img)}" alt="" loading="lazy" width="54" height="81">` : '<div class="noimg"></div>'}<div><h3><button class="name" data-a="info" data-id="${f.id}" aria-expanded="${open === f.id}">${esc(f.t)}</button></h3><p class="soft">${esc([f.g, f.r, (f.est ? 'length not listed, about ' : '') + span(f.rt), allSame(f)].filter(Boolean).join(', '))}</p></div>` +
-      (skip ? `<button class="mark" data-a="skip" data-id="${f.id}">Bring back</button>` : `<button class="mark" data-a="must" data-id="${f.id}" aria-pressed="${must}">Must see</button>`);
+      (skip ? `<button class="mark" data-a="skip" data-id="${f.id}">Bring back</button>` : `<div class="marks"><button class="mark" data-a="must" data-id="${f.id}" aria-pressed="${must}">Must see</button><button class="mark" data-a="skip" data-id="${f.id}" aria-label="Skip ${esc(f.t)}">Skip</button></div>`);
   },
   more(f) {
     if (open !== f.id) return '';
     return `<p>${esc(f.syn || 'No description yet.')}</p>${f.dir ? `<p class="soft">Directed by ${esc(f.dir)}${f.cast ? `. With ${esc(f.cast)}` : ''}</p>` : ''}${f.score ? `<p class="soft">Rated ${f.score} out of 10 on TMDB</p>` : ''}${f.pc ? '<p><b>Has a scene during or after the credits</b></p>' : ''}
-      <div class="acts">${f.secret && !f.link ? '' : `<a class="btn" href="${esc(f.link || 'https://www.youtube.com/results?search_query=' + encodeURIComponent(f.t + ' official trailer'))}" target="_blank" rel="noopener">${f.secret ? 'About this event' : 'Watch trailer'}</a>`}<button data-a="skip" data-id="${f.id}">Not interested</button></div>`;
+      <div class="acts">${f.secret && !f.link ? '' : `<a class="btn" href="${esc(f.link || 'https://www.youtube.com/results?search_query=' + encodeURIComponent(f.t + ' official trailer'))}" target="_blank" rel="noopener">${f.secret ? 'About this event' : 'Watch trailer'}</a>`}</div>`;
   },
   times(f) {
     const all = f.shows, live = all.filter(s => !over(s) || S.plan.some(p => same(p, s)));
@@ -680,6 +681,7 @@ const VIEWS = {
       <p class="q">What matters most?</p>${btns('order', [['wait', 'Least waiting'], ['short', 'Shortest day'], ['early', 'Home earliest']], S.order)}
       ${S.plan.length ? `<p class="q">Movies already in your day</p>${btns('keep', [[true, 'Keep them'], [false, 'Start over']], S.keep)}` : ''}
       <p class="q">Always included</p><p>${names.length ? esc(names.map(id => F[id].t).join(', ')) : 'Nothing yet. Tap Must see on a movie to include it.'}</p>
+      ${S.skip.some(here) ? `<p class="q">Skipped</p><p>${esc(S.skip.filter(here).map(id => F[id].t).join(', '))}</p>` : ''}
       <p class="q">${days.length ? 'Choose the day you want' : state === 'loading' ? 'Loading showtimes…' : 'Nothing fits'}</p>${days.length ? days.map((o, i) => `<button class="day" data-a="use" data-i="${i}"><b>${count(o.plan.length, 'movie')}, ${clock(o.plan[0].t)} to about ${clock(o.end + ads())}</b>${o.plan.map(s => `<span><i>${clock(s.t)}</i><em>${esc(F[s.id].t)}${kind(s) ? ` <small>${esc(kind(s))}</small>` : ''}</em></span>`).join('')}<small>${span(o.wait)} of breaks in total</small><strong class="main">Use this day</strong></button>`).join('') : state === 'loading' ? '' : `<p>${S.size && names.length > S.size ? `You have ${names.length} movies to include. Choose at least that many.` : 'Try fewer movies, fewer must-sees, or a shorter break in Settings.'}</p>`}`);
   },
   set() {
@@ -760,7 +762,7 @@ const ACT = {
   drop(d) { change({ plan: S.plan.filter((_, i) => i !== +d.i) }, `Removed ${F[S.plan[d.i].id].t}`); },
   clear() { change({ plan: [] }, 'Day cleared'); },
   must(d) { const id = +d.id; change({ must: S.must.includes(id) ? S.must.filter(x => x !== id) : [...S.must, id] }); },
-  skip(d) { const id = +d.id, was = S.skip.includes(id); open = null; change({ skip: was ? S.skip.filter(x => x !== id) : [...S.skip, id], must: S.must.filter(x => x !== id) }, was ? '' : `${F[id].t} won’t be suggested`); },
+  skip(d) { const id = +d.id, was = S.skip.includes(id), plan = S.plan.filter(p => p.id !== id), out = plan.length < S.plan.length; open = null; change({ skip: was ? S.skip.filter(x => x !== id) : [...S.skip, id], must: S.must.filter(x => x !== id), ...(!was && { plan }) }, was ? '' : `Skipped ${F[id].t}${out ? ' and took it out of your day' : ''}`); },
   info(d) { open = open === +d.id ? null : +d.id; draw(); },
   auto() { show('auto'); }, bar() { show(S.plan.length ? 'plan' : 'auto'); }, show(d) { show(d.v); }, close, retry() { load(true); }, search, locate,
   undo() { const u = undo; $('toast').hidden = true; u?.(); },
